@@ -6,13 +6,16 @@
 #include "esp_timer.h"
 #include "freertos/semphr.h"
 #include <stdint.h>
+#include <math.h>
 
 static const char *TAG = "main";
 
 /* Sampling configuration */
-#define SAMPLE_COUNT 1000
+#define SAMPLE_COUNT 100
 #define SAMPLE_FREQ_HZ 10000
 #define PERIOD_US (1000000LL / SAMPLE_FREQ_HZ)
+#define SOUND_SPEED_M_S 345.0f
+#define MIC_DISTANCE_M 0.148f  // Distance between microphones in meters
 
 static uint16_t samples_L[SAMPLE_COUNT];
 static uint16_t samples_R[SAMPLE_COUNT];
@@ -75,9 +78,50 @@ void app_main(void)
 
     /* Wait until buffer is full */
     if (xSemaphoreTake(done_sem, portMAX_DELAY) == pdTRUE) {
+        /* Print a few sample pairs for quick inspection */
         for (int i = 0; i < SAMPLE_COUNT; ++i) {
             printf(">L:%u,R:%u\n", samples_L[i], samples_R[i]);
         }
+
+        #define MAX_SHIFT 10
+        #define CORR_LEN (2 * MAX_SHIFT + 1)
+        float cross_corr[CORR_LEN] = {0};
+
+        for (int shift = -MAX_SHIFT; shift <= MAX_SHIFT; ++shift) {
+            int idx = shift + MAX_SHIFT;
+
+            float sum = 0.0f;
+            int count = 0;
+            for (int i = MAX_SHIFT; i < SAMPLE_COUNT - MAX_SHIFT; ++i) {
+                int j = i + shift;
+                if (j >= 0 && j < SAMPLE_COUNT) {
+                    sum += ((float)samples_L[i]) * ((float)samples_R[j]);
+                    count++;
+                }
+            }
+            cross_corr[idx] = (count > 0) ? (sum / count) : 0.0f;
+        }
+
+        // Print cross correlation results
+        printf("Cross correlation:\n");
+        for (int i = 0; i < CORR_LEN; ++i) {
+            printf("shift %2d: %f\n", i - MAX_SHIFT, cross_corr[i]);
+        }
+
+        int max_idx = 0;
+        float max_corr = cross_corr[0];
+        for (int i = 1; i < CORR_LEN; ++i) {
+            if (cross_corr[i] > max_corr) {
+                max_corr = cross_corr[i];
+                max_idx = i;
+            }
+        }
+        int best_shift = max_idx - MAX_SHIFT;
+        printf("Maximum correlation at shift %d (value: %f)\n", best_shift, max_corr);
+
+        float time_diff_us = ((float)best_shift) * PERIOD_US;
+        float angle = asinf((time_diff_us * 1e-6f * SOUND_SPEED_M_S) / MIC_DISTANCE_M) * (180.0f / M_PI);
+        printf("Estimated angle: %f degrees\n", angle);
     }
 
     /* Keep the task alive */
